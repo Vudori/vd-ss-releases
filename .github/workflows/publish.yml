@@ -1,0 +1,45 @@
+name: Publish
+
+# A release is prepared on a branch named publish-<version>: the app zip in parts (GitHub keeps
+# files under 100 MB), the signed release.json and notes.md. This joins the parts, checks them
+# against release.json, publishes the release, and removes the branch again.
+on:
+  push:
+    branches: ['publish-*']
+
+permissions:
+  contents: write
+
+concurrency: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join and check
+        run: |
+          set -euo pipefail
+          ver=$(jq -r .version release.json)
+          [ "publish-$ver" = "${GITHUB_REF_NAME}" ] || { echo "Branch and version differ"; exit 1; }
+          mkdir out
+          for key in $(jq -r '.files | keys[]' release.json); do
+            name=$(jq -r ".files[\"$key\"].name" release.json)
+            cat $(ls parts/"$name".part* | sort) > "out/$name"
+            [ "$(stat -c %s "out/$name")" = "$(jq -r ".files[\"$key\"].size" release.json)" ] || { echo "Size differs: $name"; exit 1; }
+            echo "$(jq -r ".files[\"$key\"].sha256" release.json)  out/$name" | sha256sum -c -
+          done
+          cp release.json out/
+          echo "VER=$ver" >> "$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "v$VER" >/dev/null 2>&1; then echo "v$VER is already published"; else
+            gh release create "v$VER" out/* --target main --title "StitchSource $VER" --notes-file notes.md --latest
+          fi
+      - name: Remove the branch
+        if: success()
+        run: git push origin --delete "${GITHUB_REF_NAME}"
